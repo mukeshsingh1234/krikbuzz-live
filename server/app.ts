@@ -70,6 +70,8 @@ export async function createApp(cfg: Config, llm: Llm = createLlm(cfg.llm)) {
       () => hub.rooms.get(m.id)!.clients.size > 0));
   }
 
+  hub.onEmpty = (id) => runners.get(id)?.idle();
+
   /** On a serverless host, brings a match that slept up to the present before anyone reads it. */
   const waking = new Map<string, Promise<void>>();
   const wake = (room: Room): Promise<void> => {

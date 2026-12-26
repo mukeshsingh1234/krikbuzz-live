@@ -87,6 +87,10 @@ export class Runner {
     const [row] = await this.#db.query<{ ts: string }>(
       `SELECT data->>'ts' AS ts FROM balls WHERE match_id=$1 ORDER BY seq DESC LIMIT 1`, [this.#match.id]);
     let at = Math.max(Number(row?.ts ?? 0), Date.now() - max * ballMs) + ballMs;
+    // Taking over from an instance that went away mid-match: fans here are watching live, so
+    // bowl now instead of sending them a ball that is already old.
+    const late = Date.now() - at;
+    if (this.#watched() && late > 300 && late < 2 * ballMs) at = Date.now();
     // A timer can fire a moment early; without the slack that beat would be skipped.
     for (; at <= Date.now() + 200; at += ballMs) {
       // Another instance is bowling, or has just stopped. Look again soon.
@@ -95,6 +99,11 @@ export class Runner {
     // A request on an instance without sockets must not keep the lease from one that has them.
     if (!this.#watched()) await this.#release();
     return at;
+  }
+
+  /** Gives up the lease at once: the host may freeze this process a moment from now. */
+  idle(): void {
+    if (this.#cfg.serverless) this.#last = this.#last.then(() => this.#release()).catch(() => {});
   }
 
   async #release(): Promise<void> {

@@ -23,6 +23,8 @@ const MAX_BUFFER = 8 * 1024 * 1024;
 
 export class Hub {
   rooms = new Map<string, Room>();
+  /** Called when the last socket of a match leaves this instance. */
+  onEmpty: (matchId: string) => void = () => {};
   #db: Db;
   #bus: Bus;
   #replayMax: number;
@@ -190,7 +192,7 @@ export class Hub {
     const c: Client = { ws, alive: true };
     ws.on('pong', () => { c.alive = true; });
     ws.on('error', () => ws.terminate());
-    ws.on('close', () => room.clients.delete(c));
+    ws.on('close', () => { if (room.clients.delete(c) && !room.clients.size) this.onEmpty(room.id); });
     const { balls, truncated } = since === null ? { balls: [], truncated: false } : this.since(room, since);
     ws.send(JSON.stringify({
       type: 'hello', matchId: room.id, node: this.#instance.slice(0, 8), lastSeq: room.state.seq, oldestSeq: room.window[0]?.seq ?? null,
