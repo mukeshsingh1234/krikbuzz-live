@@ -2,7 +2,7 @@
 
 A real-time cricket match centre: live scoreboard, ball-by-ball commentary, over predictions, fan chat and "Ask the match". A built-in simulator keeps the `demo` match live all the time.
 
-**Live link:** not deployed yet
+**Live link:** https://krikbuzz-live-nine-rho.vercel.app
 
 ## Test logins
 
@@ -84,12 +84,12 @@ Other socket messages: `hello`, `commentary`, `over_end`, `chat`, `summary`, `vi
 |---|---|---|
 | M1 | Auth and roles | Done. Role is read from the database on every request |
 | M2 | Live feed and scorecard | Done |
-| M3 | Realtime and replay | Done. 50 clients over 2 local instances: no gaps, slowest ball 24 ms |
+| M3 | Realtime and replay | Done. 50 clients on the live link, 17 of them reconnecting: no gaps, balls arrive in about 0.1 to 0.2 seconds |
 | M4 | Predictions | Done |
 | M5 | Chat, rate limit, moderation | Done. Word list always; AI check with a key |
 | M6 | Commentary and Ask | Done. **Not yet tried against a real AI provider**: tests use a stand-in model |
 | M7 | Mobile UI, states, accessibility basics | Done |
-| G1 | Two instances with Redis | Done, checked locally |
+| G1 | Two instances with Redis | Done, checked locally. The live site shares events over Postgres instead |
 | G2 | Innings summary with 3 highlights | Done. AI wording needs a key |
 | Bonus | Offline scorecard (PWA) | Done, checked in Chrome |
 | Bonus | Wicket push notifications | Built. Delivery to a real device not checked yet |
