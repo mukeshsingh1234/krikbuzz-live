@@ -1,0 +1,85 @@
+import pg from 'pg';
+import type { Config } from './config.ts';
+
+export interface Query { query<T = Record<string, any>>(sql: string, params?: unknown[]): Promise<T[]> }
+export interface Db extends Query {
+  tx<T>(fn: (q: Query) => Promise<T>): Promise<T>;
+  close(): Promise<void>;
+}
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS users (
+  id uuid PRIMARY KEY, email text NOT NULL UNIQUE, name text NOT NULL, password_hash text NOT NULL,
+  role text NOT NULL DEFAULT 'fan' CHECK (role IN ('fan','admin')), created_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS matches (
+  id text PRIMARY KEY, title text NOT NULL, venue text NOT NULL, team_a text NOT NULL, team_b text NOT NULL,
+  overs int NOT NULL, loops boolean NOT NULL DEFAULT false, running boolean NOT NULL DEFAULT false,
+  last_seq int NOT NULL DEFAULT 0,
+  -- The latest over that has started. Predictions are open only for overs after it.
+  pos_game int NOT NULL DEFAULT 1, pos_innings int NOT NULL DEFAULT 1, pos_over int NOT NULL DEFAULT 0,
+  forced text, sim_holder text, sim_expires timestamptz);
+CREATE TABLE IF NOT EXISTS balls (
+  match_id text NOT NULL REFERENCES matches(id), seq int NOT NULL, game int NOT NULL, innings int NOT NULL,
+  over int NOT NULL, data jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (match_id, seq));
+CREATE INDEX IF NOT EXISTS balls_game ON balls (match_id, game, seq);
+CREATE TABLE IF NOT EXISTS predictions (
+  match_id text NOT NULL REFERENCES matches(id), game int NOT NULL, innings int NOT NULL, over int NOT NULL,
+  user_id uuid NOT NULL REFERENCES users(id), bucket text NOT NULL CHECK (bucket IN ('0-5','6-10','11+')),
+  points int, over_runs int, created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (match_id, game, innings, over, user_id));
+CREATE TABLE IF NOT EXISTS chat (
+  id uuid PRIMARY KEY, match_id text NOT NULL REFERENCES matches(id), user_id uuid NOT NULL REFERENCES users(id),
+  name text NOT NULL, text text NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS chat_recent ON chat (match_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS summaries (
+  match_id text NOT NULL REFERENCES matches(id), game int NOT NULL, innings int NOT NULL, data jsonb NOT NULL,
+  PRIMARY KEY (match_id, game, innings));
+CREATE TABLE IF NOT EXISTS push_subs (
+  endpoint text PRIMARY KEY, user_id uuid NOT NULL REFERENCES users(id), match_id text NOT NULL REFERENCES matches(id), sub jsonb NOT NULL);
+CREATE TABLE IF NOT EXISTS settings (key text PRIMARY KEY, value jsonb NOT NULL);
+`;
+
+/** Postgres when DATABASE_URL is set, otherwise an embedded Postgres (PGlite) so the app runs with no setup. */
+export async function openDb(cfg: Pick<Config, 'databaseUrl' | 'dataDir'>): Promise<Db> {
+  if (!cfg.databaseUrl) {
+    const { PGlite } = await import('@electric-sql/pglite');
+    const lite = cfg.dataDir ? new PGlite(cfg.dataDir) : new PGlite();
+    await lite.exec(SCHEMA);
+    return {
+      query: async (sql, params) => (await lite.query(sql, params as any[])).rows as any,
+      tx: (fn) => lite.transaction((t) => fn({ query: async (sql, params) => (await t.query(sql, params as any[])).rows as any })) as any,
+      close: () => lite.close(),
+    };
+  }
+  const pool = new pg.Pool({ connectionString: cfg.databaseUrl, max: 10, connectionTimeoutMillis: 5000 });
+  pool.on('error', (e) => console.error('postgres idle client:', e.message));
+  // Two instances may boot together; the lock stops them racing on CREATE TABLE.
+  const boot = await pool.connect();
+  try {
+    await boot.query('BEGIN');
+    await boot.query('SELECT pg_advisory_xact_lock(727001)');
+    await boot.query(SCHEMA);
+    await boot.query('COMMIT');
+  } finally {
+    boot.release();
+  }
+  return {
+    query: async (sql, params) => (await pool.query(sql, params)).rows as any,
+    async tx(fn) {
+      const c = await pool.connect();
+      let broken: Error | undefined;
+      try {
+        await c.query('BEGIN');
+        const out = await fn({ query: async (sql, params) => (await c.query(sql, params)).rows as any });
+        await c.query('COMMIT');
+        return out;
+      } catch (e) {
+        await c.query('ROLLBACK').catch((err: Error) => { broken = err; });
+        throw e;
+      } finally {
+        c.release(broken);
+      }
+    },
+    close: () => pool.end(),
+  };
+}
