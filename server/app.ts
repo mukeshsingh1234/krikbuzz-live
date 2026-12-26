@@ -66,7 +66,8 @@ export async function createApp(cfg: Config, llm: Llm = createLlm(cfg.llm)) {
   const runners = new Map<string, Runner>();
   for (const m of await db.query<MatchRow>('SELECT * FROM matches')) {
     await hub.load(m.id);
-    runners.set(m.id, new Runner(db, bus, cfg, { id: m.id, teams: [m.team_a, m.team_b], overs: m.overs }, afterBall));
+    runners.set(m.id, new Runner(db, bus, cfg, { id: m.id, teams: [m.team_a, m.team_b], overs: m.overs }, afterBall,
+      () => hub.rooms.get(m.id)!.clients.size > 0));
   }
 
   /** On a serverless host, brings a match that slept up to the present before anyone reads it. */
@@ -77,9 +78,16 @@ export async function createApp(cfg: Config, llm: Llm = createLlm(cfg.llm)) {
     let p = waking.get(room.id);
     if (!p) {
       p = (async () => {
-        await hub.sync(room);
-        if (stale()) await runners.get(room.id)!.catchUp();
-        await room.queue;
+        // Another instance may be the one catching up. Wait for it: a fan let in half-way
+        // would be sent old balls as if they were live.
+        for (const end = Date.now() + 6000; Date.now() < end;) {
+          await hub.sync(room);
+          if (!stale() || !room.running) return;
+          await runners.get(room.id)!.catchUp();
+          await room.queue;
+          if (!stale()) return;
+          await new Promise((r) => setTimeout(r, 150));
+        }
       })().finally(() => waking.delete(room.id));
       waking.set(room.id, p);
     }

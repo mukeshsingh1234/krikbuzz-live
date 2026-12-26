@@ -15,6 +15,8 @@ export interface Room {
   viewers: Map<string, { n: number; at: number }>;
   queue: Promise<void>;
   activeAt: number;
+  /** As of the last sync. */
+  running: boolean;
 }
 
 const MAX_BUFFER = 8 * 1024 * 1024;
@@ -39,7 +41,7 @@ export class Hub {
   async load(matchId: string): Promise<void> {
     if (this.rooms.has(matchId)) return;
     const room: Room = {
-      id: matchId, state: newGame(1), window: [], clients: new Set(), viewers: new Map(), queue: Promise.resolve(), activeAt: 0,
+      id: matchId, state: newGame(1), window: [], clients: new Set(), viewers: new Map(), queue: Promise.resolve(), activeAt: 0, running: true,
     };
     await this.#fill(room);
     this.rooms.set(matchId, room);
@@ -57,7 +59,8 @@ export class Hub {
   /** Reads balls that other instances stored while this one was asleep or cut off. */
   sync(room: Room): Promise<void> {
     room.queue = room.queue.then(async () => {
-      const [m] = await this.#db.query<{ last_seq: number }>('SELECT last_seq FROM matches WHERE id=$1', [room.id]);
+      const [m] = await this.#db.query<{ last_seq: number; running: boolean }>('SELECT last_seq, running FROM matches WHERE id=$1', [room.id]);
+      if (m) room.running = m.running;
       if (!m || m.last_seq <= room.state.seq) return;
       // Nobody can be mid-feed after so long, so start from a fresh window.
       if (m.last_seq - room.state.seq > 500 && !room.clients.size) return this.#fill(room);
@@ -190,7 +193,7 @@ export class Hub {
     ws.on('close', () => room.clients.delete(c));
     const { balls, truncated } = since === null ? { balls: [], truncated: false } : this.since(room, since);
     ws.send(JSON.stringify({
-      type: 'hello', matchId: room.id, lastSeq: room.state.seq, oldestSeq: room.window[0]?.seq ?? null,
+      type: 'hello', matchId: room.id, node: this.#instance.slice(0, 8), lastSeq: room.state.seq, oldestSeq: room.window[0]?.seq ?? null,
       replay: balls.length, truncated, viewers: this.viewers(room) + 1,
     }));
     for (const b of balls) ws.send(b.json);

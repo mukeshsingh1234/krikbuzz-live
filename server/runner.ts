@@ -19,33 +19,47 @@ export class Runner {
   #cfg: Config;
   #match: MatchInfo;
   #onBall: (ball: Ball, state: GameState) => void;
+  #watched: () => boolean;
   #state: GameState = newGame(1);
   #loaded = false;
+  #holding = false;
   #stopped = false;
   #timer?: NodeJS.Timeout;
   #busy: Promise<unknown> = Promise.resolve();
   #last: Promise<unknown> = Promise.resolve();
-  #catching: Promise<void> | null = null;
+  #catching: Promise<number> | null = null;
 
-  constructor(db: Db, bus: Bus, cfg: Config, match: MatchInfo, onBall: (ball: Ball, state: GameState) => void) {
+  constructor(db: Db, bus: Bus, cfg: Config, match: MatchInfo, onBall: (ball: Ball, state: GameState) => void, watched = () => true) {
     this.#db = db;
     this.#bus = bus;
     this.#cfg = cfg;
     this.#match = match;
     this.#onBall = onBall;
+    this.#watched = watched;
   }
 
   start(): void {
     let due = Date.now();
     const loop = async () => {
-      this.#busy = (this.#cfg.serverless ? this.catchUp() : this.tick()).catch((e) => {
+      let next = Date.now() + this.#cfg.ballMs;
+      const turn = async () => {
+        if (!this.#cfg.serverless) await this.tick();
+        // With no socket here the process can be frozen at any moment, so leave the bowling to
+        // instances that have one. Requests still wake the match themselves.
+        else if (this.#watched()) next = await this.catchUp();
+        else {
+          next = Date.now() + 250;
+          await this.#release();
+        }
+      };
+      this.#busy = turn().catch((e) => {
         this.#loaded = false;
         console.error(`simulator ${this.#match.id}:`, e.message);
       });
       await this.#busy;
       if (this.#stopped) return;
       // Aim at a fixed beat so slow queries do not stretch the gap between balls.
-      due = Math.max(due + this.#cfg.ballMs, Date.now());
+      due = this.#cfg.serverless ? Math.max(next, Date.now() + 50) : Math.max(due + this.#cfg.ballMs, Date.now());
       this.#timer = setTimeout(loop, due - Date.now());
     };
     void loop();
@@ -62,18 +76,31 @@ export class Runner {
    * On a host that freezes the process between requests, bowls the balls that fell due
    * meanwhile, at most `max`. After a longer sleep the match resumes that far back.
    */
-  catchUp(max = 24): Promise<void> {
+  catchUp(max = 24): Promise<number> {
     // The timer and a request can both ask at once; two passes would bowl the same beats twice.
     return (this.#catching ??= this.#catchUp(max).finally(() => { this.#catching = null; }));
   }
 
-  async #catchUp(max: number): Promise<void> {
+  /** Returns when the next ball is due, so the timer stays in step with the balls' own times. */
+  async #catchUp(max: number): Promise<number> {
     const { ballMs } = this.#cfg;
     const [row] = await this.#db.query<{ ts: string }>(
       `SELECT data->>'ts' AS ts FROM balls WHERE match_id=$1 ORDER BY seq DESC LIMIT 1`, [this.#match.id]);
     let at = Math.max(Number(row?.ts ?? 0), Date.now() - max * ballMs) + ballMs;
     // A timer can fire a moment early; without the slack that beat would be skipped.
-    for (; at <= Date.now() + 200; at += ballMs) if (!(await this.tick(Math.min(at, Date.now())))) return;
+    for (; at <= Date.now() + 200; at += ballMs) {
+      // Another instance is bowling, or has just stopped. Look again soon.
+      if (!(await this.tick(Math.min(at, Date.now())))) return Date.now() + 400;
+    }
+    // A request on an instance without sockets must not keep the lease from one that has them.
+    if (!this.#watched()) await this.#release();
+    return at;
+  }
+
+  async #release(): Promise<void> {
+    if (!this.#holding) return;
+    this.#holding = false;
+    await this.#db.query('UPDATE matches SET sim_holder=NULL WHERE id=$1 AND sim_holder=$2', [this.#match.id, this.#cfg.instance]);
   }
 
   async #tick(now = Date.now()): Promise<Ball | null> {
@@ -102,6 +129,7 @@ export class Runner {
       return { b, after };
     });
     if (!ball) return null;
+    this.#holding = true;
     // Only publish what is committed: a fan can never see a ball that is not stored.
     this.#state = ball.after;
     const told = this.#bus.publish({ matchId: id, event: ball.b as any });
@@ -126,6 +154,6 @@ export class Runner {
     clearTimeout(this.#timer);
     await this.#busy;
     // Hand over at once instead of making the next instance wait for the lease to run out.
-    await this.#db.query('UPDATE matches SET sim_holder=NULL WHERE id=$1 AND sim_holder=$2', [this.#match.id, this.#cfg.instance]).catch(() => {});
+    await this.#release().catch(() => {});
   }
 }

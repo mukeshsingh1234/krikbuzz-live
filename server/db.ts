@@ -65,7 +65,9 @@ export async function openDb(cfg: Pick<Config, 'databaseUrl' | 'dataDir' | 'serv
       close: () => lite.close(),
     };
   }
-  const pool = new pg.Pool({ connectionString: cfg.databaseUrl, max: cfg.serverless ? 4 : 10, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 5000 });
+  // pg already verifies certificates for these modes; naming it keeps that when its default changes.
+  const url = cfg.databaseUrl.replace(/sslmode=(require|prefer|verify-ca)\b/, 'sslmode=verify-full');
+  const pool = new pg.Pool({ connectionString: url, query_timeout: 8000, max: cfg.serverless ? 4 : 10, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 5000 });
   pool.on('error', (e) => console.error('postgres idle client:', e.message));
   // Two instances may boot together; the lock stops them racing on CREATE TABLE.
   const boot = await pool.connect();
@@ -93,6 +95,9 @@ export async function openDb(cfg: Pick<Config, 'databaseUrl' | 'dataDir' | 'serv
       let broken: Error | undefined;
       try {
         await c.query('BEGIN');
+        // A host may freeze this process half-way through. Postgres must then drop the
+        // transaction itself, or its lock on the match row would stop the feed for everyone.
+        await c.query(`SET LOCAL idle_in_transaction_session_timeout = 1500; SET LOCAL lock_timeout = 3000`);
         const out = await fn({ query: async (sql, params) => (await c.query(sql, params)).rows as any });
         await c.query('COMMIT');
         return out;

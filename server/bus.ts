@@ -79,7 +79,7 @@ export function createPgBus(db: Db, listenUrl: string, instance: string): Bus {
   let closed = false;
   const listen = async () => {
     if (closed) return;
-    const c = new pg.Client({ connectionString: listenUrl, connectionTimeoutMillis: 5000, keepAlive: true });
+    const c = new pg.Client({ connectionString: listenUrl.replace(/sslmode=(require|prefer|verify-ca)\b/, 'sslmode=verify-full'), connectionTimeoutMillis: 5000, keepAlive: true });
     let gone = false;
     const again = () => {
       if (gone) return;
