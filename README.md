@@ -84,7 +84,7 @@ Other socket messages: `hello`, `commentary`, `over_end`, `chat`, `summary`, `vi
 |---|---|---|
 | M1 | Auth and roles | Done. Role is read from the database on every request |
 | M2 | Live feed and scorecard | Done |
-| M3 | Realtime and replay | Done. 50 clients on the live link, 17 of them reconnecting: no gaps, balls arrive in about 0.1 to 0.2 seconds |
+| M3 | Realtime and replay | Done. Two checks at once from GitHub, 100 clients on the live link, 34 of them reconnecting: no gaps, 99% of balls within 0.4 seconds, slowest 0.71 |
 | M4 | Predictions | Done |
 | M5 | Chat, rate limit, moderation | Done. Word list always; AI check with a key |
 | M6 | Commentary and Ask | Done. **Not yet tried against a real AI provider**: tests use a stand-in model |
