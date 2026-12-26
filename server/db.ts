@@ -5,6 +5,8 @@ export interface Query { query<T = Record<string, any>>(sql: string, params?: un
 export interface Db extends Query {
   tx<T>(fn: (q: Query) => Promise<T>): Promise<T>;
   close(): Promise<void>;
+  /** Called after the process has been frozen and resumed. Connections held elsewhere are then dead too. */
+  onThaw?(fn: () => void): void;
 }
 
 /** Raise this whenever SCHEMA changes. */
@@ -67,8 +69,29 @@ export async function openDb(cfg: Pick<Config, 'databaseUrl' | 'dataDir' | 'serv
   }
   // pg already verifies certificates for these modes; naming it keeps that when its default changes.
   const url = cfg.databaseUrl.replace(/sslmode=(require|prefer|verify-ca)\b/, 'sslmode=verify-full');
-  const pool = new pg.Pool({ connectionString: url, query_timeout: 8000, max: cfg.serverless ? 4 : 10, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 5000 });
-  pool.on('error', (e) => console.error('postgres idle client:', e.message));
+  const open = () => {
+    const p = new pg.Pool({
+      connectionString: url, query_timeout: 5000, max: cfg.serverless ? 4 : 10, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 5000, keepAlive: true,
+    });
+    p.on('error', (e) => console.error('postgres idle client:', e.message));
+    return p;
+  };
+  let pool = open();
+  const thawed: (() => void)[] = [];
+  // Connections die silently while a serverless host has the process frozen, and a query on
+  // one hangs. A heartbeat that is late means we were frozen: start again with new ones.
+  let beat = Date.now();
+  const checkFreeze = () => {
+    const slept = Date.now() - beat;
+    beat = Date.now();
+    if (slept < 4000) return;
+    const old = pool;
+    pool = open();
+    old.end().catch(() => {});
+    thawed.forEach((fn) => fn());
+  };
+  const heart = cfg.serverless ? setInterval(checkFreeze, 1000).unref() : undefined;
+  const fresh = () => { if (heart) checkFreeze(); return pool; };
   // Two instances may boot together; the lock stops them racing on CREATE TABLE.
   const boot = await pool.connect();
   try {
@@ -89,9 +112,10 @@ export async function openDb(cfg: Pick<Config, 'databaseUrl' | 'dataDir' | 'serv
     boot.release();
   }
   return {
-    query: async (sql, params) => (await pool.query(sql, params)).rows as any,
+    onThaw: (fn) => void thawed.push(fn),
+    query: async (sql, params) => (await fresh().query(sql, params)).rows as any,
     async tx(fn) {
-      const c = await pool.connect();
+      const c = await fresh().connect();
       let broken: Error | undefined;
       try {
         await c.query('BEGIN');
@@ -108,6 +132,6 @@ export async function openDb(cfg: Pick<Config, 'databaseUrl' | 'dataDir' | 'serv
         c.release(broken);
       }
     },
-    close: () => pool.end(),
+    close: () => { clearInterval(heart); return pool.end(); },
   };
 }

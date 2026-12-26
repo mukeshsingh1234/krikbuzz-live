@@ -77,16 +77,19 @@ export function createPgBus(db: Db, listenUrl: string, instance: string): Bus {
   const deliver = (e: Envelope) => listeners.forEach((fn) => fn(e));
   let client: pg.Client | null = null;
   let closed = false;
+  let restart = () => {};
+  db.onThaw?.(() => restart());
   const listen = async () => {
     if (closed) return;
-    const c = new pg.Client({ connectionString: listenUrl.replace(/sslmode=(require|prefer|verify-ca)\b/, 'sslmode=verify-full'), connectionTimeoutMillis: 5000, keepAlive: true });
+    const c = new pg.Client({ connectionString: listenUrl.replace(/sslmode=(require|prefer|verify-ca)\b/, 'sslmode=verify-full'), connectionTimeoutMillis: 5000, query_timeout: 5000, keepAlive: true });
     let gone = false;
     const again = () => {
       if (gone) return;
       gone = true;
       c.end().catch(() => {});
-      if (!closed) setTimeout(listen, 1000).unref();
+      if (!closed) setTimeout(listen, 200).unref();
     };
+    restart = again;
     c.on('error', again);
     c.on('end', again);
     c.on('notification', (n) => {

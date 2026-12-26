@@ -1,0 +1,20 @@
+name: live check
+# 50 clients against the live site, from GitHub's network. Run by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      url: { default: 'https://krikbuzz-live-nine-rho.vercel.app' }
+      seconds: { default: '60' }
+jobs:
+  load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: node scripts/load.ts "$URL"
+        env:
+          URL: ${{ inputs.url }}
+          SECONDS: ${{ inputs.seconds }}

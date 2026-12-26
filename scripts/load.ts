@@ -13,6 +13,8 @@ const CLIENTS = Number(process.env.CLIENTS ?? 50);
 const SECONDS = Number(process.env.SECONDS ?? 30);
 const fans = Array.from({ length: CLIENTS }, (_, i) => ({ i, url: urls[i % urls.length]!, seqs: [] as number[], drops: 0 }));
 const lags: number[] = [];
+const lastAt = new Map<number, number>();
+let longestWait = 0;
 const firstSeen = new Map<number, number>();
 const spread = new Map<number, number>();
 let errors = 0;
@@ -29,6 +31,8 @@ function connect(fan: (typeof fans)[number]): WebSocket {
     fan.seqs.push(m.seq);
     if (m.seq <= replayTo) return;
     const now = Date.now();
+    if (lastAt.has(fan.i)) longestWait = Math.max(longestWait, now - lastAt.get(fan.i)!);
+    lastAt.set(fan.i, now);
     lags.push(now - m.ts);
     if (!firstSeen.has(m.seq)) firstSeen.set(m.seq, now);
     spread.set(m.seq, now - firstSeen.get(m.seq)!);
@@ -43,6 +47,7 @@ setTimeout(() => fans.filter((f) => f.i % 3 === 0).forEach((f) => {
   leaving.add(socks[f.i]!);
   socks[f.i]!.terminate();
   f.drops++;
+  lastAt.delete(f.i);
   setTimeout(() => { socks[f.i] = connect(f); }, 6000);
 }), (SECONDS * 1000) / 3);
 
@@ -58,7 +63,7 @@ setTimeout(() => {
   console.log({
     clients: CLIENTS, balls: firstSeen.size, deliveries: lags.length, reconnected: fans.filter((f) => f.drops).length,
     clientsWithGaps: broken.length, clientsBehind: behind.length, errors,
-    latencyMs: { p50: pct(0.5), p99: pct(0.99), max: lags.at(-1) }, worstSpreadMs: Math.max(...spread.values()),
+    latencyMs: { p50: pct(0.5), p99: pct(0.99), max: lags.at(-1) }, worstSpreadMs: Math.max(...spread.values()), longestWaitMs: longestWait,
   });
   console.log(ok ? 'PASS' : 'FAIL');
   process.exit(ok ? 0 : 1);
