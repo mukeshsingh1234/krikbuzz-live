@@ -66,6 +66,7 @@ The name check cannot recognise every possible name at the start of a sentence. 
 
 - **AI commentary is batched.** The demo bowls about 34,000 balls a day, far more than a free AI quota. Every ball leaves with an instant template line, and one call every 15 seconds upgrades the recent ones, only while someone is watching and within a daily limit. The ball is never delayed.
 - **One process does everything.** One service and one link are simpler to run. The lease lets several copies run without bowling twice. If the bowling instance crashes, the feed pauses for about 8 seconds while the lease runs out, and no ball is lost; on a normal restart it hands over at once.
+- **Old balls are pruned on the free deployment.** 500 MB would fill in about two weeks, so `BALLS_KEEP=50000` keeps roughly the last day and a half of the looping demo. Points and summaries are kept. Without the setting, every ball is kept.
 - **Redis is not trusted for correctness.** It only carries events quickly. Order and gaps are settled by `seq` and Postgres.
 - **The leaderboard is a SQL query** at the end of each over. That is right for thousands of predictions, not for millions.
 

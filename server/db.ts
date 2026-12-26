@@ -37,6 +37,16 @@ CREATE TABLE IF NOT EXISTS summaries (
 CREATE TABLE IF NOT EXISTS push_subs (
   endpoint text PRIMARY KEY, user_id uuid NOT NULL REFERENCES users(id), match_id text NOT NULL REFERENCES matches(id), sub jsonb NOT NULL);
 CREATE TABLE IF NOT EXISTS settings (key text PRIMARY KEY, value jsonb NOT NULL);
+-- Hosts such as Supabase also serve tables over a public API. With row security on and no
+-- policies, that API sees nothing; this app connects as the owner and is not affected.
+ALTER TABLE users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE matches ENABLE ROW LEVEL SECURITY;
+ALTER TABLE balls ENABLE ROW LEVEL SECURITY;
+ALTER TABLE predictions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE chat ENABLE ROW LEVEL SECURITY;
+ALTER TABLE summaries ENABLE ROW LEVEL SECURITY;
+ALTER TABLE push_subs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE settings ENABLE ROW LEVEL SECURITY;
 `;
 
 /** Postgres when DATABASE_URL is set, otherwise an embedded Postgres (PGlite) so the app runs with no setup. */

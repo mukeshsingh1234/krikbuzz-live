@@ -80,6 +80,9 @@ export class Runner {
     this.#bus.publish({ matchId: id, event: ball.b as any });
     this.#onBall(ball.b, structuredClone(ball.after));
     if (ball.b.overEnd) await this.#overEnd(ball.b, ball.after);
+    if (ball.b.matchEnd && this.#cfg.ballsKeep) {
+      await this.#db.query('DELETE FROM balls WHERE match_id=$1 AND seq <= $2 AND game < $3', [id, ball.b.seq - this.#cfg.ballsKeep, ball.b.game]);
+    }
     return ball.b;
   }
 

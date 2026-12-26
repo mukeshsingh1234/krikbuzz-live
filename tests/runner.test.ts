@@ -69,6 +69,20 @@ test('only the lease holder bowls, and another instance takes over without a gap
   await a.stop();
 });
 
+test('old balls are pruned only when a limit is set, and never from the live game', async () => {
+  const r = new Runner(db, createBus(null, 'p'), testConfig({ instance: 'p', ballsKeep: 20 }), { ...MATCH, id: 'che-kol', teams: ['CHE', 'KOL'] }, () => {});
+  await db.query(`UPDATE matches SET running=true, loops=true WHERE id='che-kol'`);
+  let ends = 0;
+  let last: Ball;
+  do { last = (await r.tick())!; if (last.matchEnd) ends++; } while (ends < 2);
+  const kept = (await db.query<{ data: Ball }>(`SELECT data FROM balls WHERE match_id='che-kol' ORDER BY seq`)).map((x) => x.data);
+  assert.equal(kept[0]!.game, 2);
+  assert.equal(kept[0]!.over + kept[0]!.innings, 2);
+  assert.deepEqual(kept.map((b) => b.seq), kept.map((_, i) => kept[0]!.seq + i));
+  assert.equal((await r.tick())!.seq, last.seq + 1);
+  await r.stop();
+});
+
 test('every over of whole games is scored correctly, including ones cut short', async () => {
   const u = await fan('Steady');
   const r = runner('full');

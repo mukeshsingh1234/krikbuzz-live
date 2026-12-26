@@ -3,7 +3,7 @@ import type { Llm } from '../server/ai/llm.ts';
 
 export const testConfig = (over: Partial<Config> = {}): Config => ({
   port: 0, databaseUrl: null, dataDir: null, redisUrl: null, jwtSecret: 'test-secret', adminEmail: 'admin@test.dev', adminPassword: 'admin-pass',
-  ballMs: 100, overs: 5, replayMax: 3000, leaseMs: 8000, commentaryMs: 50, commentaryDaily: 1000, llm: [], instance: 'test', ...over,
+  ballMs: 100, overs: 5, replayMax: 3000, ballsKeep: 0, leaseMs: 8000, commentaryMs: 50, commentaryDaily: 1000, llm: [], instance: 'test', ...over,
 });
 export const noLlm: Llm = { enabled: false, json: async () => null };
 /** A stand-in model that always gives this reply. */

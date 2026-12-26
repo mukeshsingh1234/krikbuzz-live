@@ -13,6 +13,9 @@ export interface Config {
   ballMs: number;
   overs: number;
   replayMax: number;
+  /** Newest balls to keep per looping match; 0 keeps every ball. */
+  ballsKeep: number;
+  keepAwakeUrl?: string | null;
   leaseMs: number;
   commentaryMs: number;
   commentaryDaily: number;
@@ -47,6 +50,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ballMs: Math.min(2800, Number(env.BALL_MS || 2500)),
     overs: Number(env.MATCH_OVERS || 20),
     replayMax: Number(env.REPLAY_MAX || 3000),
+    ballsKeep: env.BALLS_KEEP ? Math.max(5000, Number(env.BALLS_KEEP)) : 0,
+    keepAwakeUrl: env.KEEP_AWAKE === '1' ? env.RENDER_EXTERNAL_URL || null : null,
     leaseMs: 5000,
     commentaryMs: Number(env.COMMENTARY_MS || 15000),
     commentaryDaily: Number(env.COMMENTARY_DAILY || 800),

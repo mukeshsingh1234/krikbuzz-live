@@ -45,7 +45,12 @@ npm run test:load    # 50 clients against a running server, 30 seconds
 
 ### Deploy
 
-`Dockerfile` runs anywhere. `render.yaml` is a Render blueprint with Postgres. Use a plan that does not sleep, or the simulator stops.
+`Dockerfile` runs anywhere. `render.yaml` is a Render blueprint for the free plan:
+
+1. Create a free Postgres at Supabase and copy its **session pooler** connection string (port 5432). Add `?sslmode=no-verify` to the end.
+2. Create the blueprint on Render and paste that string as `DATABASE_URL`. Add an AI key if you have one.
+
+A free Render service sleeps after 15 minutes without a request, which would stop the simulator, so `KEEP_AWAKE=1` makes the app call itself every 5 minutes. The free 750 hours a month cover one service running all month.
 
 ## API
 
