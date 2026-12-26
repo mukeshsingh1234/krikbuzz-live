@@ -25,11 +25,13 @@ test('a request after a quiet spell finds every ball that fell due, evenly space
 });
 
 test('many requests at once wake the match only once', async () => {
-  const last = (await balls()).at(-1)!.seq;
+  const { seq: last, ts } = (await balls()).at(-1)!;
   await new Promise((r) => setTimeout(r, 1000));
   const sets = await Promise.all(Array.from({ length: 20 }, () => balls(last)));
+  // Two passes over the same beats would give about twice as many as fit in the time.
+  const fit = Math.ceil((Date.now() - ts) / 200) + 1;
   for (const s of sets) {
-    assert.ok(s.length >= 4 && s.length <= 7, `${s.length}`);
+    assert.ok(s.length >= 4 && s.length <= fit, `${s.length} balls, room for ${fit}`);
     assert.deepEqual(s.map((b) => b.seq), s.map((_, i) => last + 1 + i));
   }
 });
