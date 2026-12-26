@@ -1,5 +1,4 @@
 import { Redis } from 'ioredis';
-import pg from 'pg';
 import type { Db } from './db.ts';
 
 export interface Envelope { matchId: string; event: { type: string; [k: string]: unknown } }
@@ -71,48 +70,57 @@ export function createBus(redisUrl: string | null, instance: string): Bus {
   };
 }
 
-/** The same bus over Postgres LISTEN / NOTIFY, for hosts where adding Redis is not worth it. */
-export function createPgBus(db: Db, listenUrl: string, instance: string): Bus {
+/**
+ * The same bus over a Postgres table that every instance with fans reads four times a second.
+ * LISTEN / NOTIFY would be quicker, but needs a direct connection per instance, and a
+ * serverless host freezes instances without closing them until the database has none left.
+ */
+export function createPgBus(db: Db, instance: string, active: () => boolean, pollMs = 250): Bus {
   const listeners: ((e: Envelope) => void)[] = [];
   const deliver = (e: Envelope) => listeners.forEach((fn) => fn(e));
-  let client: pg.Client | null = null;
-  let closed = false;
-  let restart = () => {};
-  db.onThaw?.(() => restart());
-  const listen = async () => {
-    if (closed) return;
-    const c = new pg.Client({ connectionString: listenUrl.replace(/sslmode=(require|prefer|verify-ca)\b/, 'sslmode=verify-full'), connectionTimeoutMillis: 5000, query_timeout: 5000, keepAlive: true });
-    let gone = false;
-    const again = () => {
-      if (gone) return;
-      gone = true;
-      c.end().catch(() => {});
-      if (!closed) setTimeout(listen, 200).unref();
-    };
-    restart = again;
-    c.on('error', again);
-    c.on('end', again);
-    c.on('notification', (n) => {
-      const { from, e } = JSON.parse(n.payload!) as { from: string; e: Envelope };
-      if (from !== instance) deliver(e);
-    });
+  let last: number | null = null;
+  let seen = new Set<number>();
+  let busy = 0;
+  let sent = 0;
+  const poll = async () => {
+    // With no fans here there is nobody to tell. Joining again starts from the newest event.
+    if (!active()) { last = null; return; }
+    // Gives up waiting on a read that was cut off by a freeze.
+    if (busy && Date.now() - busy < 2000) return;
+    const mine = (busy = Date.now());
     try {
-      await c.connect();
-      await c.query('LISTEN krikbuzz');
-      client = c;
+      if (last === null) {
+        const old = await db.query<{ id: number }>('SELECT id::int FROM events ORDER BY id DESC LIMIT 60');
+        seen = new Set(old.map((x) => x.id));
+        last = old[0]?.id ?? 0;
+        return;
+      }
+      // Ids are handed out before commit, so a slightly older one can still appear: look back a little.
+      const rows = await db.query<{ id: number; origin: string; data: Envelope }>(
+        'SELECT id::int, origin, data FROM events WHERE id > $1 ORDER BY id', [last - 30]);
+      for (const row of rows) {
+        if (seen.has(row.id)) continue;
+        seen.add(row.id);
+        if (row.origin !== instance) deliver(row.data);
+      }
+      last = Math.max(last, rows.at(-1)?.id ?? 0);
+      if (seen.size > 500) seen = new Set(rows.map((x) => x.id));
     } catch (err) {
-      console.error('listen:', (err as Error).message);
-      again();
+      console.error('events:', (err as Error).message);
+    } finally {
+      if (busy === mine) busy = 0;
     }
   };
-  void listen();
+  const timer = setInterval(poll, pollMs).unref();
   return {
     async publish(e) {
       deliver(e);
-      const payload = JSON.stringify({ from: instance, e });
-      // Postgres refuses more than 8000 bytes. Balls are far smaller; an oversized extra is skipped.
-      if (Buffer.byteLength(payload) > 7900) return;
-      await db.query(`SELECT pg_notify('krikbuzz', $1)`, [payload]).catch((err: Error) => console.error('notify:', err.message));
+      try {
+        await db.query('INSERT INTO events (origin, data) VALUES ($1, $2)', [instance, JSON.stringify(e)]);
+        if (sent++ % 40 === 0) await db.query(`DELETE FROM events WHERE at < now() - interval '2 minutes'`);
+      } catch (err) {
+        console.error('events:', (err as Error).message);
+      }
     },
     subscribe: (fn) => void listeners.push(fn),
     limit: (key, max, windowMs) => db.tx(async (q) => {
@@ -125,6 +133,6 @@ export function createPgBus(db: Db, listenUrl: string, instance: string): Bus {
       await q.query('UPDATE limits SET hits=$2::bigint[] WHERE key=$1', [key, [...recent, now]]);
       return 0;
     }),
-    async close() { closed = true; await client?.end().catch(() => {}); },
+    async close() { clearInterval(timer); },
   };
 }

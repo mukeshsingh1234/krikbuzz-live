@@ -5,12 +5,10 @@ export interface Query { query<T = Record<string, any>>(sql: string, params?: un
 export interface Db extends Query {
   tx<T>(fn: (q: Query) => Promise<T>): Promise<T>;
   close(): Promise<void>;
-  /** Called after the process has been frozen and resumed. Connections held elsewhere are then dead too. */
-  onThaw?(fn: () => void): void;
 }
 
 /** Raise this whenever SCHEMA changes. */
-const VERSION = 1;
+const VERSION = 2;
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
   id uuid PRIMARY KEY, email text NOT NULL UNIQUE, name text NOT NULL, password_hash text NOT NULL,
@@ -40,6 +38,8 @@ CREATE TABLE IF NOT EXISTS summaries (
   PRIMARY KEY (match_id, game, innings));
 CREATE TABLE IF NOT EXISTS push_subs (
   endpoint text PRIMARY KEY, user_id uuid NOT NULL REFERENCES users(id), match_id text NOT NULL REFERENCES matches(id), sub jsonb NOT NULL);
+CREATE UNLOGGED TABLE IF NOT EXISTS events (
+  id bigserial PRIMARY KEY, origin text NOT NULL, data jsonb NOT NULL, at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS limits (key text PRIMARY KEY, hits bigint[] NOT NULL);
 CREATE TABLE IF NOT EXISTS settings (key text PRIMARY KEY, value jsonb NOT NULL);
 -- Hosts such as Supabase also serve tables over a public API. With row security on and no
@@ -51,6 +51,7 @@ ALTER TABLE predictions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE chat ENABLE ROW LEVEL SECURITY;
 ALTER TABLE summaries ENABLE ROW LEVEL SECURITY;
 ALTER TABLE push_subs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE limits ENABLE ROW LEVEL SECURITY;
 ALTER TABLE settings ENABLE ROW LEVEL SECURITY;
 `;
@@ -77,7 +78,6 @@ export async function openDb(cfg: Pick<Config, 'databaseUrl' | 'dataDir' | 'serv
     return p;
   };
   let pool = open();
-  const thawed: (() => void)[] = [];
   // Connections die silently while a serverless host has the process frozen, and a query on
   // one hangs. A heartbeat that is late means we were frozen: start again with new ones.
   let beat = Date.now();
@@ -88,7 +88,6 @@ export async function openDb(cfg: Pick<Config, 'databaseUrl' | 'dataDir' | 'serv
     const old = pool;
     pool = open();
     old.end().catch(() => {});
-    thawed.forEach((fn) => fn());
   };
   const heart = cfg.serverless ? setInterval(checkFreeze, 1000).unref() : undefined;
   const fresh = () => { if (heart) checkFreeze(); return pool; };
@@ -112,7 +111,6 @@ export async function openDb(cfg: Pick<Config, 'databaseUrl' | 'dataDir' | 'serv
     boot.release();
   }
   return {
-    onThaw: (fn) => void thawed.push(fn),
     query: async (sql, params) => (await fresh().query(sql, params)).rows as any,
     async tx(fn) {
       const c = await fresh().connect();

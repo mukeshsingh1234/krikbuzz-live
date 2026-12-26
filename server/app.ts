@@ -41,8 +41,10 @@ export async function createApp(cfg: Config, llm: Llm = createLlm(cfg.llm)) {
   const auth = createAuth(db, cfg.jwtSecret);
   if (cfg.adminEmail && cfg.adminPassword) await auth.seed(cfg.adminEmail, cfg.adminPassword, 'Match Admin', 'admin');
   if (cfg.fanEmail && cfg.fanPassword) await auth.seed(cfg.fanEmail, cfg.fanPassword, 'Test Fan', 'fan');
-  const bus = cfg.serverless && cfg.databaseUrl && !cfg.redisUrl ? createPgBus(db, cfg.listenUrl ?? cfg.databaseUrl, cfg.instance) : createBus(cfg.redisUrl, cfg.instance);
+  const hubRef: Hub[] = [];
+  const bus = cfg.serverless && cfg.databaseUrl && !cfg.redisUrl ? createPgBus(db, cfg.instance, () => hubRef.some((h) => [...h.rooms.values()].some((x) => x.clients.size > 0))) : createBus(cfg.redisUrl, cfg.instance);
   const hub = new Hub(db, bus, cfg.replayMax, cfg.instance);
+  hubRef.push(hub);
   const push = await createPush(db);
   const commentator = new Commentator(llm, bus, { everyMs: cfg.commentaryMs, daily: cfg.commentaryDaily }, async (matchId, lines) => {
     await db.query(
