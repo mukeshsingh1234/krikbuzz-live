@@ -16,11 +16,12 @@ import { moderate } from './ai/moderation.ts';
 import { summarise } from './ai/summary.ts';
 import { createAuth } from './auth.ts';
 import type { User } from './auth.ts';
-import { createBus } from './bus.ts';
+import { createBus, createPgBus } from './bus.ts';
 import type { Config } from './config.ts';
 import { openDb } from './db.ts';
 import { HttpError } from './errors.ts';
 import { Hub } from './hub.ts';
+import type { Room } from './hub.ts';
 import { leaderboard, predict } from './predictions.ts';
 import { createPush } from './push.ts';
 import { Runner } from './runner.ts';
@@ -40,7 +41,7 @@ export async function createApp(cfg: Config, llm: Llm = createLlm(cfg.llm)) {
   const auth = createAuth(db, cfg.jwtSecret);
   if (cfg.adminEmail && cfg.adminPassword) await auth.seed(cfg.adminEmail, cfg.adminPassword, 'Match Admin', 'admin');
   if (cfg.fanEmail && cfg.fanPassword) await auth.seed(cfg.fanEmail, cfg.fanPassword, 'Test Fan', 'fan');
-  const bus = createBus(cfg.redisUrl, cfg.instance);
+  const bus = cfg.serverless && cfg.databaseUrl && !cfg.redisUrl ? createPgBus(db, cfg.listenUrl ?? cfg.databaseUrl, cfg.instance) : createBus(cfg.redisUrl, cfg.instance);
   const hub = new Hub(db, bus, cfg.replayMax, cfg.instance);
   const push = await createPush(db);
   const commentator = new Commentator(llm, bus, { everyMs: cfg.commentaryMs, daily: cfg.commentaryDaily }, async (matchId, lines) => {
@@ -62,11 +63,28 @@ export async function createApp(cfg: Config, llm: Llm = createLlm(cfg.llm)) {
       }).catch(fail('summary'));
     }
   };
-  const runners: Runner[] = [];
+  const runners = new Map<string, Runner>();
   for (const m of await db.query<MatchRow>('SELECT * FROM matches')) {
     await hub.load(m.id);
-    runners.push(new Runner(db, bus, cfg, { id: m.id, teams: [m.team_a, m.team_b], overs: m.overs }, afterBall));
+    runners.set(m.id, new Runner(db, bus, cfg, { id: m.id, teams: [m.team_a, m.team_b], overs: m.overs }, afterBall));
   }
+
+  /** On a serverless host, brings a match that slept up to the present before anyone reads it. */
+  const waking = new Map<string, Promise<void>>();
+  const wake = (room: Room): Promise<void> => {
+    const stale = () => Date.now() - (room.window.at(-1)?.ball.ts ?? 0) > cfg.ballMs * 1.5;
+    if (!cfg.serverless || !stale()) return Promise.resolve();
+    let p = waking.get(room.id);
+    if (!p) {
+      p = (async () => {
+        await hub.sync(room);
+        if (stale()) await runners.get(room.id)!.catchUp();
+        await room.queue;
+      })().finally(() => waking.delete(room.id));
+      waking.set(room.id, p);
+    }
+    return p;
+  };
 
   const app = express();
   app.disable('x-powered-by');
@@ -90,6 +108,11 @@ export async function createApp(cfg: Config, llm: Llm = createLlm(cfg.llm)) {
     if (!m) throw new HttpError(404, 'not_found', 'No such match.');
     return m;
   };
+  api.use('/matches/:id', async (req, _res, next) => {
+    const room = hub.rooms.get(req.params.id);
+    if (room) await wake(room);
+    next();
+  });
   const view = (m: MatchRow) => {
     const { state } = hub.rooms.get(m.id)!;
     const inn = state.innings.at(-1);
@@ -179,7 +202,7 @@ export async function createApp(cfg: Config, llm: Llm = createLlm(cfg.llm)) {
     if (!(await moderate(llm, text)).allow) throw new HttpError(422, 'blocked', 'That message was blocked. Keep it friendly.');
     const message = { id: randomUUID(), userId: me(res).id, name: me(res).name, text, at: new Date().toISOString() };
     await db.query('INSERT INTO chat (id, match_id, user_id, name, text, created_at) VALUES ($1,$2,$3,$4,$5,$6)', [message.id, m.id, message.userId, message.name, text, message.at]);
-    bus.publish({ matchId: m.id, event: { type: 'chat', message } });
+    await bus.publish({ matchId: m.id, event: { type: 'chat', message } });
     res.status(201).json({ message });
   });
 
@@ -231,16 +254,17 @@ export async function createApp(cfg: Config, llm: Llm = createLlm(cfg.llm)) {
   });
 
   const server = createServer(app);
-  hub.attach(server);
+  hub.attach(server, wake, cfg.serverless ? 1000 : 0);
+  const start = () => runners.forEach((r) => r.start());
   return {
-    server, db, hub,
+    server, db, hub, start,
     async listen(port = cfg.port) {
       await new Promise<void>((resolve, reject) => server.once('error', reject).listen(port, resolve));
-      runners.forEach((r) => r.start());
+      start();
       return (server.address() as { port: number }).port;
     },
     async close() {
-      await Promise.all(runners.map((r) => r.stop()));
+      await Promise.all([...runners.values()].map((r) => r.stop()));
       hub.close();
       server.close();
       server.closeAllConnections();

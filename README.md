@@ -45,12 +45,18 @@ npm run test:load    # 50 clients against a running server, 30 seconds
 
 ### Deploy
 
-`Dockerfile` runs anywhere. `render.yaml` is a Render blueprint for the free plan:
+**Vercel (free plan).** `vercel.json` has everything except the database and secrets.
 
-1. Create a free Postgres at Supabase and copy its **session pooler** connection string (port 5432). Add `?sslmode=no-verify` to the end.
-2. Create the blueprint on Render and paste that string as `DATABASE_URL`. Add an AI key if you have one.
+```bash
+npx vercel link
+npx vercel integration add neon       # free Postgres; sets DATABASE_URL
+npx vercel env add JWT_SECRET         # also ADMIN_*, FAN_*, BALLS_KEEP and an AI key, see .env.example
+npx vercel --prod
+```
 
-A free Render service sleeps after 15 minutes without a request, which would stop the simulator, so `KEEP_AWAKE=1` makes the app call itself every 5 minutes. The free 750 hours a month cover one service running all month.
+Vercel stops the server when no request or socket is open. The match does not notice: the first visitor makes the server bowl the balls that fell due, up to one minute's worth, before it answers. Vercel also ends each socket after 5 minutes, and the client reconnects with its last `seq`.
+
+**An always-on server.** `Dockerfile` runs anywhere, and `render.yaml` is a Render blueprint for the free plan with an outside Postgres.
 
 ## API
 

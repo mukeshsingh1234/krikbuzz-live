@@ -41,13 +41,30 @@ export class Hub {
     const room: Room = {
       id: matchId, state: newGame(1), window: [], clients: new Set(), viewers: new Map(), queue: Promise.resolve(), activeAt: 0,
     };
+    await this.#fill(room);
+    this.rooms.set(matchId, room);
+  }
+
+  async #fill(room: Room): Promise<void> {
     // State first, then the window cut to it: a ball stored between the two reads is
     // left for the gap filler, so both always end on the same seq.
-    room.state = await loadState(this.#db, matchId);
+    room.state = await loadState(this.#db, room.id);
     const rows = await this.#db.query<{ data: Ball }>(
-      'SELECT data FROM (SELECT seq, data FROM balls WHERE match_id=$1 ORDER BY seq DESC LIMIT $2) t ORDER BY seq', [matchId, this.#replayMax]);
+      'SELECT data FROM (SELECT seq, data FROM balls WHERE match_id=$1 ORDER BY seq DESC LIMIT $2) t ORDER BY seq', [room.id, this.#replayMax]);
     room.window = rows.filter((r) => r.data.seq <= room.state.seq).map(({ data }) => ({ seq: data.seq, ball: data, json: JSON.stringify(data) }));
-    this.rooms.set(matchId, room);
+  }
+
+  /** Reads balls that other instances stored while this one was asleep or cut off. */
+  sync(room: Room): Promise<void> {
+    room.queue = room.queue.then(async () => {
+      const [m] = await this.#db.query<{ last_seq: number }>('SELECT last_seq FROM matches WHERE id=$1', [room.id]);
+      if (!m || m.last_seq <= room.state.seq) return;
+      // Nobody can be mid-feed after so long, so start from a fresh window.
+      if (m.last_seq - room.state.seq > 500 && !room.clients.size) return this.#fill(room);
+      const missed = await this.#db.query<{ data: Ball }>('SELECT data FROM balls WHERE match_id=$1 AND seq>$2 ORDER BY seq', [room.id, room.state.seq]);
+      for (const { data } of missed) if (data.seq === room.state.seq + 1) this.#push(room, data);
+    }).catch((e) => console.error('sync:', e.message));
+    return room.queue;
   }
 
   /** Balls after since, from memory. truncated means older ones have left the live window. */
@@ -122,8 +139,9 @@ export class Hub {
     c.ws.send(data, { binary: false });
   }
 
-  attach(server: Server): void {
-    server.on('upgrade', (req, socket, head) => {
+  /** ready runs before a socket joins, so its replay includes everything up to now. */
+  attach(server: Server, ready: (room: Room) => Promise<void> = async () => {}, syncMs = 0): void {
+    server.on('upgrade', async (req, socket, head) => {
       const url = new URL(req.url ?? '/', 'http://localhost');
       const refuse = (status: string) => socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
       if (url.pathname !== '/ws') return refuse('404 Not Found');
@@ -132,8 +150,18 @@ export class Hub {
       const raw = url.searchParams.get('since');
       const since = raw === null || raw === '' ? null : Number(raw);
       if (since !== null && (!Number.isSafeInteger(since) || since < 0)) return refuse('400 Bad Request');
+      socket.on('error', () => socket.destroy());
+      await ready(room).catch((e) => console.error('ready:', e.message));
+      if (socket.destroyed) return;
       this.#wss.handleUpgrade(req, socket, head, (ws) => this.#join(room, ws, since));
     });
+    // A safety net under the bus: if its messages stop, balls still arrive from the database.
+    if (syncMs) this.#timers.push(setInterval(() => {
+      for (const room of this.rooms.values()) {
+        const at = room.window.at(-1)?.ball.ts ?? 0;
+        if (room.clients.size && Date.now() - at > 3200) void this.sync(room);
+      }
+    }, syncMs));
     this.#timers.push(
       setInterval(() => {
         for (const room of this.rooms.values()) for (const c of room.clients) {
@@ -144,7 +172,7 @@ export class Hub {
       }, 25_000),
       setInterval(() => {
         for (const room of this.rooms.values()) {
-          this.#bus.publish({ matchId: room.id, event: { type: '_viewers', instance: this.#instance, n: room.clients.size } });
+          if (room.clients.size || room.viewers.get(this.#instance)?.n) void this.#bus.publish({ matchId: room.id, event: { type: '_viewers', instance: this.#instance, n: room.clients.size } });
           if (room.clients.size) this.#broadcast(room, JSON.stringify({ type: 'viewers', count: this.viewers(room) }));
         }
       }, 5000),

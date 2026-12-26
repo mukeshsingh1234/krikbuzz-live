@@ -24,6 +24,8 @@ export class Runner {
   #stopped = false;
   #timer?: NodeJS.Timeout;
   #busy: Promise<unknown> = Promise.resolve();
+  #last: Promise<unknown> = Promise.resolve();
+  #catching: Promise<void> | null = null;
 
   constructor(db: Db, bus: Bus, cfg: Config, match: MatchInfo, onBall: (ball: Ball, state: GameState) => void) {
     this.#db = db;
@@ -36,7 +38,7 @@ export class Runner {
   start(): void {
     let due = Date.now();
     const loop = async () => {
-      this.#busy = this.tick().catch((e) => {
+      this.#busy = (this.#cfg.serverless ? this.catchUp() : this.tick()).catch((e) => {
         this.#loaded = false;
         console.error(`simulator ${this.#match.id}:`, e.message);
       });
@@ -49,7 +51,32 @@ export class Runner {
     void loop();
   }
 
-  async tick(): Promise<Ball | null> {
+  /** One at a time, whoever asks: the timer, or a request waking the match up. */
+  tick(now?: number): Promise<Ball | null> {
+    const run = this.#last.then(() => this.#tick(now));
+    this.#last = run.catch(() => {});
+    return run;
+  }
+
+  /**
+   * On a host that freezes the process between requests, bowls the balls that fell due
+   * meanwhile, at most `max`. After a longer sleep the match resumes that far back.
+   */
+  catchUp(max = 24): Promise<void> {
+    // The timer and a request can both ask at once; two passes would bowl the same beats twice.
+    return (this.#catching ??= this.#catchUp(max).finally(() => { this.#catching = null; }));
+  }
+
+  async #catchUp(max: number): Promise<void> {
+    const { ballMs } = this.#cfg;
+    const [row] = await this.#db.query<{ ts: string }>(
+      `SELECT data->>'ts' AS ts FROM balls WHERE match_id=$1 ORDER BY seq DESC LIMIT 1`, [this.#match.id]);
+    let at = Math.max(Number(row?.ts ?? 0), Date.now() - max * ballMs) + ballMs;
+    // A timer can fire a moment early; without the slack that beat would be skipped.
+    for (; at <= Date.now() + 200; at += ballMs) if (!(await this.tick(Math.min(at, Date.now())))) return;
+  }
+
+  async #tick(now = Date.now()): Promise<Ball | null> {
     const { id } = this.#match;
     const ball = await this.#db.tx(async (q) => {
       const [m] = await q.query<{ last_seq: number; forced: Outcome | null; loops: boolean }>(
@@ -61,7 +88,7 @@ export class Runner {
         this.#state = await loadState(q, id);
         this.#loaded = true;
       }
-      const b = nextBall(this.#match, this.#state, Math.random, Date.now(), m.forced);
+      const b = nextBall(this.#match, this.#state, Math.random, now, m.forced);
       b.commentary = templateLine(b);
       b.commentaryBy = 'template';
       const after = applyBall(structuredClone(this.#state), b);
@@ -77,8 +104,9 @@ export class Runner {
     if (!ball) return null;
     // Only publish what is committed: a fan can never see a ball that is not stored.
     this.#state = ball.after;
-    this.#bus.publish({ matchId: id, event: ball.b as any });
+    const told = this.#bus.publish({ matchId: id, event: ball.b as any });
     this.#onBall(ball.b, structuredClone(ball.after));
+    await told;
     if (ball.b.overEnd) await this.#overEnd(ball.b, ball.after);
     if (ball.b.matchEnd && this.#cfg.ballsKeep) {
       await this.#db.query('DELETE FROM balls WHERE match_id=$1 AND seq <= $2 AND game < $3', [id, ball.b.seq - this.#cfg.ballsKeep, ball.b.game]);
@@ -87,7 +115,7 @@ export class Runner {
   }
 
   async #overEnd(b: Ball, state: GameState): Promise<void> {
-    this.#bus.publish({ matchId: b.matchId, event: {
+    await this.#bus.publish({ matchId: b.matchId, event: {
       type: 'over_end', game: b.game, innings: b.innings, over: b.over, runs: state.innings.at(-1)!.overs.at(-1)!.runs,
       next: nextOver(state, this.#match.overs), leaderboard: await leaderboard(this.#db, b.matchId, null, 10),
     } });

@@ -4,7 +4,7 @@ import type { Connection, Live } from './useMatch.ts';
 
 export const tone = (s: string) => (s.includes('W') ? 'w' : s === '4' ? 'four' : s === '6' ? 'six' : /[a-z]/.test(s) ? 'ex' : '');
 
-const STATUS: Record<Connection, string> = { live: 'Live', connecting: 'Connecting', reconnecting: 'Reconnecting', offline: 'Offline' };
+const STATUS: Record<Connection, string> = { live: 'Live', connecting: 'Connecting', reconnecting: 'Reconnecting', offline: 'Offline', paused: 'Paused' };
 
 export function Scoreboard({ live, connection, viewers, compact }: { live: Live; connection: Connection; viewers: number; compact: boolean }) {
   const { state, match, savedAt } = live;
@@ -18,7 +18,7 @@ export function Scoreboard({ live, connection, viewers, compact }: { live: Live;
         <p className={`status ${connection}`}>
           <b>{status}</b>
           {connection === 'live' && viewers > 0 && <span>{viewers.toLocaleString('en-IN')} watching</span>}
-          {stale && <span>Score as of {new Date(savedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}. We'll catch you up.</span>}
+          {stale && <span>Score as of {new Date(savedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}. {connection === 'paused' ? 'Tap anywhere to resume.' : "We'll catch you up."}</span>}
         </p>
         {!inn || !over ? (
           <div className="score"><h2>{match.title}</h2><p className="chase">The first ball hasn't been bowled yet.</p></div>

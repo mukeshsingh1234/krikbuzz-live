@@ -4,3 +4,5 @@ data
 .env*
 !.env.example
 *.log
+api/_bundle.js
+.vercel

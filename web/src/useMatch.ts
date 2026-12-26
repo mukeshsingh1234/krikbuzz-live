@@ -13,7 +13,7 @@ export interface Row { rank: number; userId: string; name: string; points: numbe
 export interface Live {
   match: Match; state: GameState; balls: Ball[]; summary: Summary | null; savedAt: number;
 }
-export type Connection = 'connecting' | 'live' | 'reconnecting' | 'offline';
+export type Connection = 'connecting' | 'live' | 'reconnecting' | 'offline' | 'paused';
 export type Listener = (event: any) => void;
 
 const FEED = 200;
@@ -34,10 +34,14 @@ export function useMatch(id: string) {
     let data: Live | null = null;
     let ws: WebSocket | null = null;
     let closed = false;
+    let paused = false;
     let tries = 0;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let paint: ReturnType<typeof setTimeout> | undefined;
     let heard = Date.now();
+    let alarm: ReturnType<typeof setTimeout> | undefined;
+    let hidden: ReturnType<typeof setTimeout> | undefined;
+    let touched = Date.now();
 
     // A replay can bring hundreds of balls at once; draw them together, not one by one.
     const draw = () => {
@@ -52,7 +56,9 @@ export function useMatch(id: string) {
 
     const later = () => {
       if (closed) return;
-      setConnection(navigator.onLine ? 'reconnecting' : 'offline');
+      // Some hosts end every socket after a few minutes. Do not alarm anyone over a blink.
+      clearTimeout(alarm);
+      alarm = setTimeout(() => setConnection(navigator.onLine ? 'reconnecting' : 'offline'), navigator.onLine ? 2500 : 0);
       clearTimeout(retry);
       // The random part spreads out fans who all lost the server at the same moment.
       retry = setTimeout(start, Math.min(15_000, 500 * 2 ** tries++) * (0.5 + Math.random()));
@@ -75,6 +81,7 @@ export function useMatch(id: string) {
         const m = JSON.parse(e.data);
         if (m.type === 'hello') {
           tries = 0;
+          clearTimeout(alarm);
           setConnection('live');
           setViewers(m.viewers);
           // Away longer than the replay window, or the server's history was reset: start again.
@@ -117,16 +124,26 @@ export function useMatch(id: string) {
     };
     void start();
 
+    // A forgotten tab should not hold a server open for days.
+    const pause = () => { drop(); clearTimeout(retry); clearTimeout(alarm); paused = true; setConnection('paused'); };
+    const touch = () => { touched = Date.now(); if (paused) wake(); };
     const wake = () => {
+      clearTimeout(hidden);
+      if (document.visibilityState === 'hidden') hidden = setTimeout(pause, 60_000);
+      else touched = Date.now();
       if (document.visibilityState !== 'visible' || (ws && Date.now() - heard < 6000)) return;
       drop();
+      paused = false;
       clearTimeout(retry);
       tries = 0;
       void start();
     };
     const offline = () => { drop(); later(); };
     // A phone that changes network can hold a dead socket open; silence gives it away.
-    const watch = setInterval(() => { if (ws && Date.now() - heard > 12_000) { drop(); later(); } }, 3000);
+    const watch = setInterval(() => {
+      if (!paused && Date.now() - touched > 45 * 60_000) return pause();
+      if (ws && Date.now() - heard > 12_000) { drop(); later(); } }, 3000);
+    for (const e of ['pointerdown', 'keydown', 'scroll']) window.addEventListener(e, touch, { passive: true });
     window.addEventListener('online', wake);
     window.addEventListener('offline', offline);
     document.addEventListener('visibilitychange', wake);
@@ -135,6 +152,9 @@ export function useMatch(id: string) {
       drop();
       clearTimeout(retry);
       clearTimeout(paint);
+      clearTimeout(alarm);
+      clearTimeout(hidden);
+      for (const e of ['pointerdown', 'keydown', 'scroll']) window.removeEventListener(e, touch);
       clearInterval(watch);
       window.removeEventListener('online', wake);
       window.removeEventListener('offline', offline);

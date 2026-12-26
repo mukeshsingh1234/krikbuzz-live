@@ -3,6 +3,10 @@ import { randomBytes, randomUUID } from 'node:crypto';
 export interface Config {
   port: number;
   databaseUrl: string | null;
+  /** A connection that supports LISTEN, when databaseUrl is a transaction pooler. */
+  listenUrl?: string | null;
+  /** The process only runs while a request or socket is open, and has unknown siblings. */
+  serverless?: boolean;
   dataDir: string | null;
   redisUrl: string | null;
   jwtSecret: string;
@@ -38,6 +42,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return {
     port: Number(env.PORT || 4000),
     databaseUrl: env.DATABASE_URL || null,
+    listenUrl: env.DATABASE_URL_UNPOOLED || env.DATABASE_URL || null,
+    serverless: !!env.VERCEL || env.SERVERLESS === '1',
     dataDir: env.DATA_DIR || './data',
     redisUrl: env.REDIS_URL || null,
     // Without a secret in development, sessions simply end when the server restarts.
